@@ -111,7 +111,8 @@ sys_uptime(void)
   return xticks;
 }
 
-uint64 sys_halt(void)
+uint64
+sys_halt(void)
 {
   halt();
   return 0;

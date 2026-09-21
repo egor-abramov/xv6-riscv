@@ -703,5 +703,5 @@ procdump(void)
 void
 halt(void)
 {
-  *(volatile uint32 *) (POWER_OFF_ADDR) = POWER_OFF;
+  *(volatile uint32 *)(POWER_OFF_ADDR) = POWER_OFF;
 }
