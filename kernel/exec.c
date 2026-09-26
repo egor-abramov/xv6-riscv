@@ -45,6 +45,51 @@ kexec(char *path, char **argv)
   }
   ilock(ip);
 
+  char hdr[MAXPATH + 2];
+  int n = readi(ip, 0, (uint64)&hdr, 0, sizeof(hdr) - 1);
+
+  if (n < 2)
+    goto elf_parse;
+
+  hdr[n] = '\0';
+  if (n >= 2 && hdr[0] == '#' && hdr[1] == '!') {
+    char interpreter[MAXPATH];
+    char *nargv[MAXARG];
+
+    i = 2;
+    while (i < n && (hdr[i] == ' ' || hdr[i] == '\t'))
+      i++;
+
+    int j = 0;
+    for (; i < n; i++) {
+      if (j >= MAXPATH - 1)
+        goto bad;
+
+      if (hdr[i] == ' ' || hdr[i] == '\t' || hdr[i] == '\n') {
+        break;
+      }
+      interpreter[j++] = hdr[i];
+    }
+    if (j == 0)
+      goto bad;
+    interpreter[j] = '\0';
+
+    int k = 0;
+    nargv[k++] = interpreter;
+    nargv[k++] = path;
+    for (int a = 1; argv[a]; a++) {
+      if (k >= MAXARG - 1)
+        goto bad;
+      nargv[k++] = argv[a];
+    }
+    nargv[k] = 0;
+
+    iunlockput(ip);
+    end_op();
+    return kexec(interpreter, nargv);
+  }
+
+elf_parse:
   // Read the ELF header.
   if (readi(ip, 0, (uint64)&elf, 0, sizeof(elf)) != sizeof(elf))
     goto bad;
