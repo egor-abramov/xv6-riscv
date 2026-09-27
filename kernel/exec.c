@@ -43,7 +43,7 @@ kexec(char *path, char **argv)
   int n, j, k;
   char hdr[MAXPATH + 2];
 
-  for (int depth = 0; ; depth++) {
+  for (int depth = 0;; depth++) {
     begin_op();
 
     // Open the executable file.
