@@ -12,6 +12,8 @@ struct proc proc[NPROC];
 
 struct proc *initproc;
 
+struct proc_llist pq[NPROCQ];
+
 int nextpid = 1;
 struct spinlock pid_lock;
 
@@ -25,6 +27,94 @@ extern char trampoline[]; // trampoline.S
 // memory model when using p->parent.
 // must be acquired before any p->lock.
 struct spinlock wait_lock;
+
+static void
+addproc(struct proc *p)
+{
+  struct proc_llist *q = &pq[p->qi];
+
+  if (q->head == 0)
+    q->head = p;
+  else
+    q->tail->next = p;
+
+  q->tail = p;
+  q->tail->next = 0;
+}
+
+static void
+deleteproc(struct proc *p)
+{
+  struct proc_llist *q = &pq[p->qi];
+
+  struct proc *prev = 0;
+  for (struct proc *pp = q->head; pp != 0; pp = pp->next) {
+    if (pp == p) {
+      if (q->head == pp) {
+        if (q->tail == pp)
+          q->tail = 0;
+        q->head = pp->next;
+      } else if (q->tail == pp) {
+        prev->next = 0;
+        q->tail = prev;
+      } else
+        prev->next = pp->next;
+
+      break;
+    }
+    prev = pp;
+  }
+}
+
+static int
+is_time_exp(struct proc *p)
+{
+  if (p->tq >= 1 << p->qi) {
+    return 1;
+  }
+  return 0;
+}
+
+void
+boost()
+{
+  struct proc_llist *q;
+  struct proc *p;
+
+  acquire(&pq[0].lock);
+  for (p = pq[0].head; p != 0; p = p->next) {
+    acquire(&p->lock);
+    p->tq = 0;
+    release(&p->lock);
+  }
+
+  for (int i = 1; i < NPROCQ; i++) {
+    q = &pq[i];
+
+    acquire(&q->lock);
+    for (p = q->head; p != 0; p = p->next) {
+      acquire(&p->lock);
+      p->qi = 0;
+      p->tq = 0;
+      release(&p->lock);
+    }
+
+    if (q->head != 0) {
+      if (pq[0].head == 0) {
+        pq[0].head = q->head;
+        pq[0].tail = q->tail;
+      } else {
+        pq[0].tail->next = q->head;
+        pq[0].tail = q->tail;
+      }
+      q->head = 0;
+      q->tail = 0;
+    }
+    release(&q->lock);
+  }
+
+  release(&pq[0].lock);
+}
 
 // Allocate a page for each process's kernel stack.
 // Map it high in memory, followed by an invalid
@@ -55,6 +145,11 @@ procinit(void)
     initlock(&p->lock, "proc");
     p->state = UNUSED;
     p->kstack = KSTACK((int)(p - proc));
+  }
+
+  struct proc_llist *q;
+  for (q = pq; q < &pq[NPROCQ]; q++) {
+    initlock(&q->lock, "queue lock");
   }
 }
 
@@ -124,6 +219,9 @@ allocproc(void)
 found:
   p->pid = allocpid();
   p->state = USED;
+  p->qi = 0;
+  p->next = 0;
+  p->tq = 0;
 
   // Allocate a trapframe page.
   if ((p->trapframe = (struct trapframe *)kalloc()) == 0) {
@@ -168,6 +266,9 @@ freeproc(struct proc *p)
   p->killed = 0;
   p->xstate = 0;
   p->state = UNUSED;
+  p->next = 0;
+  p->qi = 0;
+  p->tq = 0;
 }
 
 // Create a user page table for a given process, with no user memory,
@@ -220,7 +321,9 @@ userinit(void)
 {
   struct proc *p;
 
+  acquire(&pq[0].lock);
   p = allocproc();
+  addproc(p);
   initproc = p;
 
   p->cwd = namei("/");
@@ -228,6 +331,7 @@ userinit(void)
   p->state = RUNNABLE;
 
   release(&p->lock);
+  release(&pq[0].lock);
 }
 
 // Grow or shrink user memory by n bytes.
@@ -297,9 +401,14 @@ kfork(void)
   np->parent = p;
   release(&wait_lock);
 
+  acquire(&pq[0].lock);
   acquire(&np->lock);
+
   np->state = RUNNABLE;
+  addproc(np);
+
   release(&np->lock);
+  release(&pq[0].lock);
 
   return pid;
 }
@@ -381,6 +490,16 @@ kwait(uint64 addr)
     for (pp = proc; pp < &proc[NPROC]; pp++) {
       if (pp->parent == p) {
         // make sure the child isn't still in exit() or swtch().
+
+        int pqi = pp->qi;
+        for (;;) {
+          acquire(&pq[pqi].lock);
+          if (pp->qi == pqi)
+            break;
+          release(&pq[pqi].lock);
+          pqi = pp->qi;
+        }
+
         acquire(&pp->lock);
 
         havekids = 1;
@@ -391,16 +510,20 @@ kwait(uint64 addr)
               copyout(p->pagetable, p->sz, addr, (char *)&pp->xstate,
                       sizeof(pp->xstate)) < 0) {
             release(&pp->lock);
+            release(&pq[pqi].lock);
             release(&wait_lock);
             return -1;
           }
           pp->parent = 0;
+          deleteproc(pp);
           freeproc(pp);
           release(&pp->lock);
+          release(&pq[pqi].lock);
           release(&wait_lock);
           return pid;
         }
         release(&pp->lock);
+        release(&pq[pqi].lock);
       }
     }
 
@@ -442,26 +565,54 @@ scheduler(void)
     intr_off();
 
     int found = 0;
-    for (p = proc; p < &proc[NPROC]; p++) {
-      acquire(&p->lock);
-      if (p->state == RUNNABLE) {
-        // Switch to chosen process.  It is the process's job
-        // to release its lock and then reacquire it
-        // before jumping back to us.
-        p->state = RUNNING;
-        c->proc = p;
-        swtch(&c->context, &p->context);
+    struct proc_llist *q;
+    for (q = pq; q < &pq[NPROCQ]; q++) {
+      acquire(&q->lock);
 
-        // Don't re-enable interrupts on release.
-        mycpu()->intena = 0;
+      for (p = q->head; p != 0; p = p->next) {
+        acquire(&p->lock);
+        if (p->state == RUNNABLE) {
+          // Switch to chosen process.  It is the process's job
+          // to release its lock and then reacquire it
+          // before jumping back to us.
+          p->state = RUNNING;
+          c->proc = p;
 
-        // Process is done running for now.
-        // It should have changed its p->state before coming back.
-        c->proc = 0;
-        found = 1;
+          deleteproc(p);
+          if (is_time_exp(p)) {
+            if (p->qi + 1 < NPROCQ) {
+              p->qi++;
+
+              acquire(&pq[p->qi].lock);
+              addproc(p);
+              release(&pq[p->qi].lock);
+            } else
+              addproc(p);
+            p->tq = 0;
+          } else
+            addproc(p);
+
+          release(&q->lock);
+          swtch(&c->context, &p->context);
+
+          // Don't re-enable interrupts on release.
+          mycpu()->intena = 0;
+
+          // Process is done running for now.
+          // It should have changed its p->state before coming back.
+          c->proc = 0;
+          found = 1;
+          release(&p->lock);
+          break;
+        }
+        release(&p->lock);
       }
-      release(&p->lock);
+      if (found == 0)
+        release(&q->lock);
+      else
+        break;
     }
+
     if (found == 0) {
       // nothing to run; stop running on this core until an interrupt.
       asm volatile("wfi");
@@ -503,6 +654,7 @@ yield(void)
   struct proc *p = myproc();
   acquire(&p->lock);
   p->state = RUNNABLE;
+  p->tq++;
   sched();
   release(&p->lock);
 }
@@ -695,7 +847,7 @@ procdump(void)
       state = states[p->state];
     else
       state = "???";
-    printk("%d %s %s", p->pid, state, p->name);
+    printk("%d %s %d %s", p->pid, state, p->qi, p->name);
     printk("\n");
   }
 }
