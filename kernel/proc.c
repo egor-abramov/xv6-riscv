@@ -77,11 +77,12 @@ addproc(struct proc *p)
 
   if (proclist.head == 0) {
     proclist.head = p;
-  } else
+  } else {
+    p->prev = proclist.tail;
     proclist.tail->next = p;
+  }
 
   proclist.tail = p;
-  ;
 
   release(&proclist.lock);
   return 0;
@@ -91,21 +92,19 @@ static void
 deleteproc(struct proc *p)
 {
   proclist.cnt--;
-  struct proc *prev = 0;
-  for (struct proc *pp = proclist.head; pp != 0; pp = pp->next) {
-    if (pp == p) {
-      if (pp == proclist.head) {
-        if (pp == proclist.tail)
-          proclist.tail = 0;
-        proclist.head = pp->next;
-      } else if (pp == proclist.tail) {
-        proclist.tail = prev;
-        proclist.tail->next = 0;
-      } else
-        prev->next = pp->next;
-      return;
-    }
-    prev = pp;
+  if (p == proclist.head) {
+    proclist.head = proclist.head->next;
+    if (proclist.head == 0)
+      proclist.tail = 0;
+    else
+      proclist.head->prev = 0;
+  } else if (p == proclist.tail) {
+    proclist.tail = proclist.tail->prev;
+    proclist.tail->next = 0;
+  }
+  else {
+    p->next->prev = p->prev;
+    p->prev->next = p->next;
   }
 }
 
@@ -745,7 +744,6 @@ procdump(void)
   char *state;
 
   printk("\n");
-  acquire(&proclist.lock);
   for (p = proclist.head; p != 0; p = p->next) {
     if (p->state == UNUSED)
       continue;
@@ -756,5 +754,4 @@ procdump(void)
     printk("%d %s %s", p->pid, state, p->name);
     printk("\n");
   }
-  release(&proclist.lock);
 }
