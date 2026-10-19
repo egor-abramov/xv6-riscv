@@ -101,8 +101,7 @@ deleteproc(struct proc *p)
   } else if (p == proclist.tail) {
     proclist.tail = proclist.tail->prev;
     proclist.tail->next = 0;
-  }
-  else {
+  } else {
     p->next->prev = p->prev;
     p->prev->next = p->next;
   }
