@@ -33,37 +33,14 @@ addproc(struct proc *p)
 {
   struct proc_llist *q = &pq[p->qi];
 
-  if (q->head == 0)
-    q->head = p;
-  else
-    q->tail->next = p;
-
-  q->tail = p;
-  q->tail->next = 0;
+  lst_push(q->list.prev, p);
 }
 
 static void
 deleteproc(struct proc *p)
 {
-  struct proc_llist *q = &pq[p->qi];
-
-  struct proc *prev = 0;
-  for (struct proc *pp = q->head; pp != 0; pp = pp->next) {
-    if (pp == p) {
-      if (q->head == pp) {
-        if (q->tail == pp)
-          q->tail = 0;
-        q->head = pp->next;
-      } else if (q->tail == pp) {
-        prev->next = 0;
-        q->tail = prev;
-      } else
-        prev->next = pp->next;
-
-      break;
-    }
-    prev = pp;
-  }
+  lst_remove(&p->qnode);
+  lst_init(&p->qnode);
 }
 
 static int
@@ -80,9 +57,11 @@ boost()
 {
   struct proc_llist *q;
   struct proc *p;
+  struct list *e;
 
   acquire(&pq[0].lock);
-  for (p = pq[0].head; p != 0; p = p->next) {
+  for (e = pq[0].list.next; e != &pq[0].list; e = e->next) {
+    p = (struct proc *)e;
     acquire(&p->lock);
     p->tq = 0;
     release(&p->lock);
@@ -92,23 +71,13 @@ boost()
     q = &pq[i];
 
     acquire(&q->lock);
-    for (p = q->head; p != 0; p = p->next) {
+    while (!lst_empty(&q->list)) {
+      p = (struct proc *)lst_pop(&q->list);
       acquire(&p->lock);
       p->qi = 0;
       p->tq = 0;
       release(&p->lock);
-    }
-
-    if (q->head != 0) {
-      if (pq[0].head == 0) {
-        pq[0].head = q->head;
-        pq[0].tail = q->tail;
-      } else {
-        pq[0].tail->next = q->head;
-        pq[0].tail = q->tail;
-      }
-      q->head = 0;
-      q->tail = 0;
+      addproc(p);
     }
     release(&q->lock);
   }
@@ -150,6 +119,7 @@ procinit(void)
   struct proc_llist *q;
   for (q = pq; q < &pq[NPROCQ]; q++) {
     initlock(&q->lock, "queue lock");
+    lst_init(&q->list);
   }
 }
 
@@ -220,7 +190,7 @@ found:
   p->pid = allocpid();
   p->state = USED;
   p->qi = 0;
-  p->next = 0;
+  lst_init(&p->qnode);
   p->tq = 0;
 
   // Allocate a trapframe page.
@@ -266,7 +236,7 @@ freeproc(struct proc *p)
   p->killed = 0;
   p->xstate = 0;
   p->state = UNUSED;
-  p->next = 0;
+  lst_init(&p->qnode);
   p->qi = 0;
   p->tq = 0;
 }
@@ -566,10 +536,12 @@ scheduler(void)
 
     int found = 0;
     struct proc_llist *q;
+    struct list *e;
     for (q = pq; q < &pq[NPROCQ]; q++) {
       acquire(&q->lock);
 
-      for (p = q->head; p != 0; p = p->next) {
+      for (e = q->list.next; e != &q->list; e = e->next) {
+        p = (struct proc *)e;
         acquire(&p->lock);
         if (p->state == RUNNABLE) {
           // Switch to chosen process.  It is the process's job
