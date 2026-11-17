@@ -489,3 +489,28 @@ ismapped(pagetable_t pagetable, uint64 va)
   }
   return 0;
 }
+
+void vmprint_r(pagetable_t pagetable, int depth)
+{
+  for (int i = 0; i < 512; i++) {
+    pte_t pte = pagetable[i];
+
+    if (!(pte & PTE_V))
+      continue;
+
+    uint64 child = PTE2PA(pte);
+    for (int j = 0; j < depth; j++)
+      printk(".. ");
+    printk("..%d: pte %p pa %p\n", i, (void *)pte, (void *)child);
+
+    if ((pte & (PTE_R | PTE_W | PTE_X)) == 0)
+      vmprint_r((pagetable_t) child, depth + 1);
+  }
+}
+
+void
+vmprint(pagetable_t pagetable)
+{
+  printk("page table %p\n", pagetable);
+  vmprint_r(pagetable, 0);
+}
