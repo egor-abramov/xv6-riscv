@@ -309,6 +309,7 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
       continue; // physical page hasn't been allocated
     pa = PTE2PA(*pte);
     flags = PTE_FLAGS(*pte);
+    flags &= ~PTE_W;
     if (mappages(new, i, PGSIZE, pa, flags) != 0)
       goto err;
   }
