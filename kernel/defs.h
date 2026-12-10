@@ -1,3 +1,4 @@
+#include "types.h"
 // clang-format off
 struct buf;
 struct context;
@@ -61,6 +62,9 @@ void            ireclaim(int);
 void*           kalloc(void);
 void            kfree(void *);
 void            kinit(void);
+int             page_links_get(uint64);
+void            page_links_dec(uint64);
+void            page_links_inc(uint64);
 
 // log.c
 void            initlog(int, struct superblock*);

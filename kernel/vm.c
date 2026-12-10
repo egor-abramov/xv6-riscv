@@ -17,45 +17,21 @@ extern char etext[]; // kernel.ld sets this to end of kernel code.
 
 extern char trampoline[]; // trampoline.S
 
-static int link_cnt[(PHYSTOP - KERNBASE) / PGSIZE];
-
-int inline link_cnt_idx(uint64 pa) { return (pa - KERNBASE) / PGSIZE; }
-
-static int
-link_cnt_get(uint64 pa)
-{
-  return link_cnt[link_cnt_idx(pa)];
-}
-
-static void
-link_cnt_inc(uint64 pa)
-{
-  link_cnt[link_cnt_idx(pa)]++;
-}
-
-static void
-link_cnt_dec(uint64 pa)
-{
-  link_cnt[link_cnt_idx(pa)]--;
-}
-
 int
 copy_on_write(pagetable_t pagetable, uint64 va)
 {
   if (va >= MAXVA)
     return -1;
+
   pte_t *pte = walk(pagetable, va, 0);
   if (pte == 0)
     return -1;
 
-  if ((*pte & PTE_B) == 0)
-    return -1;
-
-  if ((*pte & PTE_V) == 0)
+  if ((*pte & PTE_B && *pte & PTE_V && *pte & PTE_U) == 0)
     return -1;
 
   uint64 pa = PTE2PA(*pte);
-  if (link_cnt_get(pa) == 1)
+  if (page_links_get(pa) == 1)
     *pte |= PTE_W;
   else {
     char *mem = kalloc();
@@ -71,7 +47,7 @@ copy_on_write(pagetable_t pagetable, uint64 va)
       kfree(mem);
       return -1;
     }
-    link_cnt_dec(pa);
+    kfree((void *)pa);
   }
 
   return 0;
@@ -127,9 +103,6 @@ void
 kvminit(void)
 {
   kernel_pagetable = kvmmake();
-  for (int i = 0; i < (PHYSTOP - KERNBASE) / PGSIZE; i++) {
-    link_cnt[i] = 0;
-  }
 }
 
 // Switch the current CPU's h/w page table register to
@@ -234,7 +207,6 @@ mappages(pagetable_t pagetable, uint64 va, uint64 size, uint64 pa, int perm)
     a += PGSIZE;
     pa += PGSIZE;
   }
-  link_cnt_inc(pa);
   return 0;
 }
 
@@ -270,9 +242,7 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
       continue;
     if (do_free) {
       uint64 pa = PTE2PA(*pte);
-      link_cnt_dec(pa);
-      if (link_cnt_get(pa) == 0)
-        kfree((void *)pa);
+      kfree((void *)pa);
     }
     *pte = 0;
   }
@@ -382,6 +352,7 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
     *pte = PA2PTE(pa) | flags;
     if (mappages(new, i, PGSIZE, pa, flags) != 0)
       goto err;
+    page_links_inc(pa);
   }
   return 0;
 

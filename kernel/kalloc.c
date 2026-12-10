@@ -23,6 +23,32 @@ struct {
   struct run *freelist;
 } kmem;
 
+static int page_links[(PHYSTOP - KERNBASE) / PGSIZE];
+
+int static page_links_idx(uint64 pa) { return (pa - KERNBASE) / PGSIZE; }
+
+int
+page_links_get(uint64 pa)
+{
+  return page_links[page_links_idx(pa)];
+}
+
+void
+page_links_inc(uint64 pa)
+{
+  acquire(&kmem.lock);
+  page_links[page_links_idx(pa)]++;
+  release(&kmem.lock);
+}
+
+void
+page_links_dec(uint64 pa)
+{
+  acquire(&kmem.lock);
+  page_links[page_links_idx(pa)]--;
+  release(&kmem.lock);
+}
+
 void
 kinit()
 {
@@ -35,8 +61,10 @@ freerange(void *pa_start, void *pa_end)
 {
   char *p;
   p = (char *)PGROUNDUP((uint64)pa_start);
-  for (; p + PGSIZE <= (char *)pa_end; p += PGSIZE)
+  for (; p + PGSIZE <= (char *)pa_end; p += PGSIZE) {
+    page_links[page_links_idx((uint64)p)] = 1;
     kfree(p);
+  }
 }
 
 // Free the page of physical memory pointed at by pa,
@@ -51,15 +79,23 @@ kfree(void *pa)
   if (((uint64)pa % PGSIZE) != 0 || (char *)pa < end || (uint64)pa >= PHYSTOP)
     panic("kfree");
 
-  // Fill with junk to catch dangling refs.
-  memset(pa, 1, PGSIZE);
-
-  r = (struct run *)pa;
-
+  int lcnt = 0;
   acquire(&kmem.lock);
-  r->next = kmem.freelist;
-  kmem.freelist = r;
+  page_links[page_links_idx((uint64)pa)]--;
+  lcnt = page_links_get((uint64)pa);
   release(&kmem.lock);
+
+  if (lcnt == 0) {
+    // Fill with junk to catch dangling refs.
+    memset(pa, 1, PGSIZE);
+
+    r = (struct run *)pa;
+
+    acquire(&kmem.lock);
+    r->next = kmem.freelist;
+    kmem.freelist = r;
+    release(&kmem.lock);
+  }
 }
 
 // Allocate one 4096-byte page of physical memory.
@@ -72,8 +108,10 @@ kalloc(void)
 
   acquire(&kmem.lock);
   r = kmem.freelist;
-  if (r)
+  if (r) {
+    page_links[page_links_idx((uint64)r)]++;
     kmem.freelist = r->next;
+  }
   release(&kmem.lock);
 
   if (r)
