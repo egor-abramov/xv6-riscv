@@ -17,6 +17,66 @@ extern char etext[]; // kernel.ld sets this to end of kernel code.
 
 extern char trampoline[]; // trampoline.S
 
+static int link_cnt[(PHYSTOP - KERNBASE) / PGSIZE];
+
+int inline link_cnt_idx(uint64 pa) { return (pa - KERNBASE) / PGSIZE; }
+
+static int
+link_cnt_get(uint64 pa)
+{
+  return link_cnt[link_cnt_idx(pa)];
+}
+
+static void
+link_cnt_inc(uint64 pa)
+{
+  link_cnt[link_cnt_idx(pa)]++;
+}
+
+static void
+link_cnt_dec(uint64 pa)
+{
+  link_cnt[link_cnt_idx(pa)]--;
+}
+
+int
+copy_on_write(pagetable_t pagetable, uint64 va)
+{
+  if (va >= MAXVA)
+    return -1;
+  pte_t *pte = walk(pagetable, va, 0);
+  if (pte == 0)
+    return -1;
+
+  if ((*pte & PTE_B) == 0)
+    return -1;
+
+  if ((*pte & PTE_V) == 0)
+    return -1;
+
+  uint64 pa = PTE2PA(*pte);
+  if (link_cnt_get(pa) == 1)
+    *pte |= PTE_W;
+  else {
+    char *mem = kalloc();
+    if (mem == 0)
+      return -1;
+
+    uint flags = PTE_FLAGS(*pte);
+    flags |= PTE_W;
+    *pte &= ~PTE_V;
+
+    memmove(mem, (void *)pa, PGSIZE);
+    if (mappages(pagetable, va, PGSIZE, (uint64)mem, flags)) {
+      kfree(mem);
+      return -1;
+    }
+    link_cnt_dec(pa);
+  }
+
+  return 0;
+}
+
 // Make a direct-map page table for the kernel.
 pagetable_t
 kvmmake(void)
@@ -67,6 +127,9 @@ void
 kvminit(void)
 {
   kernel_pagetable = kvmmake();
+  for (int i = 0; i < (PHYSTOP - KERNBASE) / PGSIZE; i++) {
+    link_cnt[i] = 0;
+  }
 }
 
 // Switch the current CPU's h/w page table register to
@@ -171,6 +234,7 @@ mappages(pagetable_t pagetable, uint64 va, uint64 size, uint64 pa, int perm)
     a += PGSIZE;
     pa += PGSIZE;
   }
+  link_cnt_inc(pa);
   return 0;
 }
 
@@ -206,7 +270,9 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
       continue;
     if (do_free) {
       uint64 pa = PTE2PA(*pte);
-      kfree((void *)pa);
+      link_cnt_dec(pa);
+      if (link_cnt_get(pa) == 0)
+        kfree((void *)pa);
     }
     *pte = 0;
   }
@@ -309,7 +375,11 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
       continue; // physical page hasn't been allocated
     pa = PTE2PA(*pte);
     flags = PTE_FLAGS(*pte);
+    if (flags & PTE_W)
+      flags |= PTE_B;
     flags &= ~PTE_W;
+
+    *pte = PA2PTE(pa) | flags;
     if (mappages(new, i, PGSIZE, pa, flags) != 0)
       goto err;
   }
@@ -356,8 +426,11 @@ copyout(pagetable_t pagetable, uint64 psz, uint64 dstva, char *src, uint64 len)
 
     pte = walk(pagetable, va0, 0);
     // forbid copyout over read-only user text pages.
-    if ((*pte & PTE_W) == 0)
-      return -1;
+    if ((*pte & PTE_W) == 0) {
+      if (copy_on_write(pagetable, va0) == -1)
+        return -1;
+      pa0 = PTE2PA(*pte);
+    }
 
     n = PGSIZE - (dstva - va0);
     if (n > len)
@@ -485,7 +558,8 @@ ismapped(pagetable_t pagetable, uint64 va)
   return 0;
 }
 
-void vmprint_r(pagetable_t pagetable, int depth)
+void
+vmprint_r(pagetable_t pagetable, int depth)
 {
   for (int i = 0; i < 512; i++) {
     pte_t pte = pagetable[i];
@@ -499,7 +573,7 @@ void vmprint_r(pagetable_t pagetable, int depth)
     printk("..%d: pte %p pa %p\n", i, (void *)pte, (void *)child);
 
     if ((pte & (PTE_R | PTE_W | PTE_X)) == 0)
-      vmprint_r((pagetable_t) child, depth + 1);
+      vmprint_r((pagetable_t)child, depth + 1);
   }
 }
 
