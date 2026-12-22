@@ -172,11 +172,19 @@ kerneltrap()
 void
 clockintr()
 {
+  int doboost = 0;
+
   if (cpuid() == 0) {
     acquire(&tickslock);
     ticks++;
+    if (ticks % BOOST == 0) {
+      doboost = 1;
+    }
     wakeup(&ticks);
     release(&tickslock);
+
+    if (doboost)
+      boost();
   }
 
   // ask for the next timer interrupt. this also clears
