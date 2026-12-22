@@ -48,9 +48,6 @@ kvmmake(void)
 
   kvmmap(kpgtbl, POWER_OFF_ADDR, POWER_OFF_ADDR, PGSIZE, PTE_R | PTE_W);
 
-  // allocate and map a kernel stack for each process.
-  proc_mapstacks(kpgtbl);
-
   return kpgtbl;
 }
 
