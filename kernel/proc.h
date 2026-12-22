@@ -1,3 +1,5 @@
+#include "list.h"
+
 // Saved registers for kernel context switches.
 struct context {
   uint64 ra;
@@ -80,6 +82,7 @@ enum procstate { UNUSED, USED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
 
 // Per-process state
 struct proc {
+  struct list qnode;
   struct spinlock lock;
 
   // p->lock must be held when using these:
@@ -104,6 +107,9 @@ struct proc {
 
   struct proc *prev;
   struct proc *next;
+
+  int tq;
+  int qi;
 };
 
 struct proclist {
@@ -113,4 +119,10 @@ struct proclist {
   struct proc *tail;
 
   int cnt;
+};
+
+struct proc_llist {
+  struct spinlock lock;
+
+  struct list list;
 };

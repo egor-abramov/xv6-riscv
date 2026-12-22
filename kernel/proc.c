@@ -11,6 +11,8 @@ struct cpu cpus[NCPU];
 struct proc *initproc;
 struct proclist proclist;
 
+struct proc_llist pq[NPROCQ];
+
 int nextpid = 1;
 
 extern void forkret(void);
@@ -24,12 +26,75 @@ extern char trampoline[]; // trampoline.S
 // must be acquired before any p->lock.
 struct spinlock wait_lock;
 
+static void
+addqproc(struct proc *p)
+{
+  struct proc_llist *q = &pq[p->qi];
+
+  lst_push(q->list.prev, p);
+}
+
+static void
+deleteqproc(struct proc *p)
+{
+  lst_remove(&p->qnode);
+  lst_init(&p->qnode);
+}
+
+static int
+is_time_exp(struct proc *p)
+{
+  if (p->tq >= 1 << p->qi) {
+    return 1;
+  }
+  return 0;
+}
+
+void
+boost()
+{
+  struct proc_llist *q;
+  struct proc *p;
+  struct list *e;
+
+  acquire(&pq[0].lock);
+  for (e = pq[0].list.next; e != &pq[0].list; e = e->next) {
+    p = (struct proc *)e;
+    acquire(&p->lock);
+    p->tq = 0;
+    release(&p->lock);
+  }
+
+  for (int i = 1; i < NPROCQ; i++) {
+    q = &pq[i];
+
+    acquire(&q->lock);
+    while (!lst_empty(&q->list)) {
+      p = (struct proc *)lst_pop(&q->list);
+      acquire(&p->lock);
+      p->qi = 0;
+      p->tq = 0;
+      release(&p->lock);
+      addqproc(p);
+    }
+    release(&q->lock);
+  }
+
+  release(&pq[0].lock);
+}
+
 // initialize the proc table.
 void
 procinit(void)
 {
   initlock(&wait_lock, "wait_lock");
   initlock(&proclist.lock, "proclist");
+
+  struct proc_llist *q;
+  for (q = pq; q < &pq[NPROCQ]; q++) {
+    initlock(&q->lock, "queue lock");
+    lst_init(&q->list);
+  }
 }
 
 // Must be called with interrupts disabled,
@@ -133,6 +198,9 @@ allocproc(void)
   acquire(&p->lock);
 
   p->state = USED;
+  p->qi = 0;
+  lst_init(&p->qnode);
+  p->tq = 0;
 
   void *sp = kalloc();
   if (sp == 0) {
@@ -238,10 +306,14 @@ userinit(void)
   initproc = p;
 
   p->cwd = namei("/");
-
-  p->state = RUNNABLE;
-
   release(&p->lock);
+
+  acquire(&pq[0].lock);
+  acquire(&p->lock);
+  p->state = RUNNABLE;
+  addqproc(p);
+  release(&p->lock);
+  release(&pq[0].lock);
 }
 
 // Grow or shrink user memory by n bytes.
@@ -317,9 +389,12 @@ kfork(void)
   np->parent = p;
   release(&wait_lock);
 
+  acquire(&pq[0].lock);
   acquire(&np->lock);
   np->state = RUNNABLE;
+  addqproc(np);
   release(&np->lock);
+  release(&pq[0].lock);
 
   return pid;
 }
@@ -408,8 +483,20 @@ kwait(uint64 addr)
     acquire(&proclist.lock);
     for (pp = proclist.head; pp != 0; pp = pp->next) {
       if (pp->parent == p) {
-        // make sure the child isn't still in exit() or swtch().
-        acquire(&pp->lock);
+        // Lock the queue before the child, retrying if it moved.
+        int pqi;
+        for (;;) {
+          acquire(&pp->lock);
+          pqi = pp->qi;
+          release(&pp->lock);
+
+          acquire(&pq[pqi].lock);
+          acquire(&pp->lock);
+          if (pp->qi == pqi)
+            break;
+          release(&pp->lock);
+          release(&pq[pqi].lock);
+        }
 
         havekids = 1;
         if (pp->state == ZOMBIE) {
@@ -419,14 +506,17 @@ kwait(uint64 addr)
               copyout(p->pagetable, p->sz, addr, (char *)&pp->xstate,
                       sizeof(pp->xstate)) < 0) {
             release(&pp->lock);
+            release(&pq[pqi].lock);
             release(&proclist.lock);
             release(&wait_lock);
             return -1;
           }
           pp->parent = 0;
 
+          deleteqproc(pp);
           deleteproc(pp);
           release(&pp->lock);
+          release(&pq[pqi].lock);
           release(&proclist.lock);
           release(&wait_lock);
 
@@ -435,6 +525,7 @@ kwait(uint64 addr)
           return pid;
         }
         release(&pp->lock);
+        release(&pq[pqi].lock);
       }
     }
     release(&proclist.lock);
@@ -467,8 +558,6 @@ scheduler(void)
   struct cpu *c = mycpu();
 
   c->proc = 0;
-  int prev_pid = -1;
-
   for (;;) {
     // The most recent process to run may have had interrupts
     // turned off; enable them to avoid a deadlock if all
@@ -479,42 +568,58 @@ scheduler(void)
     intr_off();
 
     int found = 0;
+    struct proc_llist *q;
+    struct list *e;
+    for (q = pq; q < &pq[NPROCQ]; q++) {
+      acquire(&q->lock);
 
-    acquire(&proclist.lock);
-    for (p = proclist.head; p != 0; p = p->next) {
-      if (p->pid <= prev_pid)
-        continue;
+      for (e = q->list.next; e != &q->list; e = e->next) {
+        p = (struct proc *)e;
+        acquire(&p->lock);
+        if (p->state == RUNNABLE) {
+          // Switch to chosen process.  It is the process's job
+          // to release its lock and then reacquire it
+          // before jumping back to us.
+          p->state = RUNNING;
+          c->proc = p;
 
-      acquire(&p->lock);
-      if (p->state == RUNNABLE) {
-        // Switch to chosen process.  It is the process's job
-        // to release its lock and then reacquire it
-        // before jumping back to us.
-        p->state = RUNNING;
-        c->proc = p;
+          deleteqproc(p);
+          if (is_time_exp(p)) {
+            if (p->qi + 1 < NPROCQ) {
+              acquire(&pq[p->qi + 1].lock);
+              p->qi++;
+              addqproc(p);
+              release(&pq[p->qi].lock);
+            } else
+              addqproc(p);
+            p->tq = 0;
+          } else
+            addqproc(p);
 
-        prev_pid = p->pid;
-        release(&proclist.lock);
-        swtch(&c->context, &p->context);
+          release(&q->lock);
+          swtch(&c->context, &p->context);
 
-        // Don't re-enable interrupts on release.
-        mycpu()->intena = 0;
+          // Don't re-enable interrupts on release.
+          mycpu()->intena = 0;
 
-        // Process is done running for now.
-        // It should have changed its p->state before coming back.
-        c->proc = 0;
-        found = 1;
+          // Process is done running for now.
+          // It should have changed its p->state before coming back.
+          c->proc = 0;
+          found = 1;
+          release(&p->lock);
+          break;
+        }
         release(&p->lock);
-        break;
       }
-      release(&p->lock);
+      if (found == 0)
+        release(&q->lock);
+      else
+        break;
     }
+
     if (found == 0) {
-      release(&proclist.lock);
       // nothing to run; stop running on this core until an interrupt.
-      if (prev_pid == -1)
-        asm volatile("wfi");
-      prev_pid = -1;
+      asm volatile("wfi");
     }
   }
 }
@@ -553,6 +658,7 @@ yield(void)
   struct proc *p = myproc();
   acquire(&p->lock);
   p->state = RUNNABLE;
+  p->tq++;
   sched();
   release(&p->lock);
 }
