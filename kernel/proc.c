@@ -754,3 +754,9 @@ procdump(void)
     printk("\n");
   }
 }
+
+void
+halt(void)
+{
+  *(volatile uint32 *)(POWER_OFF_ADDR) = POWER_OFF;
+}
