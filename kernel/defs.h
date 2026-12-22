@@ -1,3 +1,4 @@
+#include "types.h"
 // clang-format off
 struct buf;
 struct context;
@@ -61,6 +62,9 @@ void            ireclaim(int);
 void*           kalloc(void);
 void            kfree(void *);
 void            kinit(void);
+int             page_links_get(uint64);
+void            page_links_dec(uint64);
+void            page_links_inc(uint64);
 
 // log.c
 void            initlog(int, struct superblock*);
@@ -171,6 +175,8 @@ int             copyin(pagetable_t, uint64, char *, uint64, uint64);
 int             copyinstr(pagetable_t, uint64, char *, uint64, uint64);
 int             ismapped(pagetable_t, uint64);
 uint64          vmfault(pagetable_t, uint64, uint64, int);
+void            vmprint(pagetable_t);
+int             copy_on_write(pagetable_t, uint64);
 
 // plic.c
 void            plicinit(void);

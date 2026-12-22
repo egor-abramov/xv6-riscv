@@ -17,6 +17,42 @@ extern char etext[]; // kernel.ld sets this to end of kernel code.
 
 extern char trampoline[]; // trampoline.S
 
+int
+copy_on_write(pagetable_t pagetable, uint64 va)
+{
+  if (va >= MAXVA)
+    return -1;
+
+  pte_t *pte = walk(pagetable, va, 0);
+  if (pte == 0)
+    return -1;
+
+  if ((*pte & PTE_B && *pte & PTE_V && *pte & PTE_U) == 0)
+    return -1;
+
+  uint64 pa = PTE2PA(*pte);
+  if (page_links_get(pa) == 1)
+    *pte |= PTE_W;
+  else {
+    char *mem = kalloc();
+    if (mem == 0)
+      return -1;
+
+    uint flags = PTE_FLAGS(*pte);
+    flags |= PTE_W;
+    *pte &= ~PTE_V;
+
+    memmove(mem, (void *)pa, PGSIZE);
+    if (mappages(pagetable, va, PGSIZE, (uint64)mem, flags)) {
+      kfree(mem);
+      return -1;
+    }
+    kfree((void *)pa);
+  }
+
+  return 0;
+}
+
 // Make a direct-map page table for the kernel.
 pagetable_t
 kvmmake(void)
@@ -47,9 +83,6 @@ kvmmake(void)
   kvmmap(kpgtbl, TRAMPOLINE, (uint64)trampoline, PGSIZE, PTE_R | PTE_X);
 
   kvmmap(kpgtbl, POWER_OFF_ADDR, POWER_OFF_ADDR, PGSIZE, PTE_R | PTE_W);
-
-  // allocate and map a kernel stack for each process.
-  proc_mapstacks(kpgtbl);
 
   return kpgtbl;
 }
@@ -303,7 +336,6 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
   pte_t *pte;
   uint64 pa, i;
   uint flags;
-  char *mem;
 
   for (i = 0; i < sz; i += PGSIZE) {
     if ((pte = walk(old, i, 0)) == 0)
@@ -312,13 +344,14 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
       continue; // physical page hasn't been allocated
     pa = PTE2PA(*pte);
     flags = PTE_FLAGS(*pte);
-    if ((mem = kalloc()) == 0)
+    if (flags & PTE_W)
+      flags |= PTE_B;
+    flags &= ~PTE_W;
+
+    *pte = PA2PTE(pa) | flags;
+    if (mappages(new, i, PGSIZE, pa, flags) != 0)
       goto err;
-    memmove(mem, (char *)pa, PGSIZE);
-    if (mappages(new, i, PGSIZE, (uint64)mem, flags) != 0) {
-      kfree(mem);
-      goto err;
-    }
+    page_links_inc(pa);
   }
   return 0;
 
@@ -363,8 +396,11 @@ copyout(pagetable_t pagetable, uint64 psz, uint64 dstva, char *src, uint64 len)
 
     pte = walk(pagetable, va0, 0);
     // forbid copyout over read-only user text pages.
-    if ((*pte & PTE_W) == 0)
-      return -1;
+    if ((*pte & PTE_W) == 0) {
+      if (copy_on_write(pagetable, va0) == -1)
+        return -1;
+      pa0 = PTE2PA(*pte);
+    }
 
     n = PGSIZE - (dstva - va0);
     if (n > len)
@@ -490,4 +526,30 @@ ismapped(pagetable_t pagetable, uint64 va)
     return 1;
   }
   return 0;
+}
+
+void
+vmprint_r(pagetable_t pagetable, int depth)
+{
+  for (int i = 0; i < 512; i++) {
+    pte_t pte = pagetable[i];
+
+    if (!(pte & PTE_V))
+      continue;
+
+    uint64 child = PTE2PA(pte);
+    for (int j = 0; j < depth; j++)
+      printk(".. ");
+    printk("..%d: pte %p pa %p\n", i, (void *)pte, (void *)child);
+
+    if ((pte & (PTE_R | PTE_W | PTE_X)) == 0)
+      vmprint_r((pagetable_t)child, depth + 1);
+  }
+}
+
+void
+vmprint(pagetable_t pagetable)
+{
+  printk("page table %p\n", pagetable);
+  vmprint_r(pagetable, 0);
 }

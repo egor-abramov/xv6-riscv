@@ -9,6 +9,8 @@
 
 #define MAXDEPTH 5
 
+static int is_first_proc = 1;
+
 static int loadseg(pde_t *, uint64, struct inode *, uint, uint);
 
 // map ELF permissions to PTE permission bits.
@@ -193,6 +195,11 @@ kexec(char *path, char **argv)
   p->trapframe->epc = elf.entry; // initial program counter = ulib.c:start()
   p->trapframe->sp = sp;         // initial stack pointer
   proc_freepagetable(oldpagetable, oldsz);
+
+  if (is_first_proc) {
+    vmprint(p->pagetable);
+    is_first_proc = 0;
+  }
 
   return argc; // this ends up in a0, the first argument to main(argc, argv)
 
