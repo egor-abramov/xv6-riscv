@@ -21,6 +21,10 @@ main(int argc, char **argv)
     printf("%s: open failed\n", s);
     exit(1);
   }
+  if (write(fd, buf, sizeof(buf)) != sizeof(buf)) {
+    printf("%s: write failed\n", s);
+    exit(1);
+  }
   if (fstat(fd, &st) < 0) {
     fprintf(2, "%s: cannot stat %s\n", s, "ff");
     exit(1);
@@ -33,6 +37,7 @@ main(int argc, char **argv)
     printf("%s: open successed\n", s);
     exit(1);
   }
+  sync();
   printf("wait for kill and reclaim %d\n", st.ino);
   // sit around until killed
   for (;;)
