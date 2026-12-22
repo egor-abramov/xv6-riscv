@@ -6,6 +6,9 @@
 #include "sleeplock.h"
 #include "fs.h"
 #include "buf.h"
+#ifdef LOG_CRASH_TEST
+#include "proc.h"
+#endif
 
 // Simple logging that allows concurrent FS system calls.
 //
@@ -203,8 +206,17 @@ static void
 commit()
 {
   if (log.lh.n > 0) {
-    write_log();      // Write modified blocks from cache to log
-    write_head();     // Write header to disk -- the real commit
+    write_log();  // Write modified blocks from cache to log
+    write_head(); // Write header to disk -- the real commit
+#ifdef LOG_CRASH_TEST
+    // Let the host crash QEMU with a committed transaction still on disk.
+    // The test prepares the files before running logstress.
+    if (strncmp(myproc()->name, "logstress", sizeof(myproc()->name)) == 0) {
+      printk("log crash: committed\n");
+      for (;;)
+        ;
+    }
+#endif
     install_trans(0); // Now install writes to home locations
     log.lh.n = 0;
     write_head(); // Erase the transaction from the log
