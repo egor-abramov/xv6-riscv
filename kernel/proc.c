@@ -8,12 +8,10 @@
 
 struct cpu cpus[NCPU];
 
-struct proc proc[NPROC];
-
 struct proc *initproc;
+struct proclist proclist;
 
 int nextpid = 1;
-struct spinlock pid_lock;
 
 extern void forkret(void);
 static void freeproc(struct proc *p);
@@ -26,36 +24,12 @@ extern char trampoline[]; // trampoline.S
 // must be acquired before any p->lock.
 struct spinlock wait_lock;
 
-// Allocate a page for each process's kernel stack.
-// Map it high in memory, followed by an invalid
-// guard page.
-void
-proc_mapstacks(pagetable_t kpgtbl)
-{
-  struct proc *p;
-
-  for (p = proc; p < &proc[NPROC]; p++) {
-    char *pa = kalloc();
-    if (pa == 0)
-      panic("kalloc");
-    uint64 va = KSTACK((int)(p - proc));
-    kvmmap(kpgtbl, va, (uint64)pa, PGSIZE, PTE_R | PTE_W);
-  }
-}
-
 // initialize the proc table.
 void
 procinit(void)
 {
-  struct proc *p;
-
-  initlock(&pid_lock, "nextpid");
   initlock(&wait_lock, "wait_lock");
-  for (p = proc; p < &proc[NPROC]; p++) {
-    initlock(&p->lock, "proc");
-    p->state = UNUSED;
-    p->kstack = KSTACK((int)(p - proc));
-  }
+  initlock(&proclist.lock, "proclist");
 }
 
 // Must be called with interrupts disabled,
@@ -89,17 +63,56 @@ myproc(void)
   return p;
 }
 
-int
-allocpid()
+static int
+addproc(struct proc *p)
 {
-  int pid;
+  acquire(&proclist.lock);
 
-  acquire(&pid_lock);
-  pid = nextpid;
-  nextpid = nextpid + 1;
-  release(&pid_lock);
+  if (proclist.cnt == NPROC) {
+    release(&proclist.lock);
+    return -1;
+  }
+  p->pid = nextpid++;
+  proclist.cnt++;
 
-  return pid;
+  if (proclist.head == 0) {
+    proclist.head = p;
+  } else {
+    p->prev = proclist.tail;
+    proclist.tail->next = p;
+  }
+
+  proclist.tail = p;
+
+  release(&proclist.lock);
+  return 0;
+}
+
+static void
+deleteproc(struct proc *p)
+{
+  proclist.cnt--;
+  if (p == proclist.head) {
+    proclist.head = proclist.head->next;
+    if (proclist.head == 0)
+      proclist.tail = 0;
+    else
+      proclist.head->prev = 0;
+  } else if (p == proclist.tail) {
+    proclist.tail = proclist.tail->prev;
+    proclist.tail->next = 0;
+  } else {
+    p->next->prev = p->prev;
+    p->prev->next = p->next;
+  }
+}
+
+static void
+dropproc(struct proc *p)
+{
+  freeproc(p);
+  release(&p->lock);
+  bd_free(p);
 }
 
 // Look in the process table for an UNUSED proc.
@@ -109,34 +122,36 @@ allocpid()
 static struct proc *
 allocproc(void)
 {
-  struct proc *p;
+  struct proc *p = bd_malloc(sizeof(struct proc));
 
-  for (p = proc; p < &proc[NPROC]; p++) {
-    acquire(&p->lock);
-    if (p->state == UNUSED) {
-      goto found;
-    } else {
-      release(&p->lock);
-    }
-  }
-  return 0;
+  if (!p)
+    return 0;
 
-found:
-  p->pid = allocpid();
+  memset(p, 0, sizeof(struct proc));
+
+  initlock(&p->lock, "proc");
+  acquire(&p->lock);
+
   p->state = USED;
+
+  void *sp = kalloc();
+  if (sp == 0) {
+    release(&p->lock);
+    bd_free(p);
+    return 0;
+  }
+  p->kstack = (uint64)sp;
 
   // Allocate a trapframe page.
   if ((p->trapframe = (struct trapframe *)kalloc()) == 0) {
-    freeproc(p);
-    release(&p->lock);
+    dropproc(p);
     return 0;
   }
 
   // An empty user page table.
   p->pagetable = proc_pagetable(p);
   if (p->pagetable == 0) {
-    freeproc(p);
-    release(&p->lock);
+    dropproc(p);
     return 0;
   }
 
@@ -145,6 +160,11 @@ found:
   memset(&p->context, 0, sizeof(p->context));
   p->context.ra = (uint64)forkret;
   p->context.sp = p->kstack + PGSIZE;
+
+  if (addproc(p) == -1) {
+    dropproc(p);
+    return 0;
+  }
 
   return p;
 }
@@ -160,14 +180,8 @@ freeproc(struct proc *p)
   p->trapframe = 0;
   if (p->pagetable)
     proc_freepagetable(p->pagetable, p->sz);
-  p->pagetable = 0;
-  p->sz = 0;
-  p->pid = 0;
-  p->name[0] = 0;
-  p->chan = 0;
-  p->killed = 0;
-  p->xstate = 0;
-  p->state = UNUSED;
+
+  kfree((void *)p->kstack);
 }
 
 // Create a user page table for a given process, with no user memory,
@@ -269,8 +283,14 @@ kfork(void)
 
   // Copy user memory from parent to child.
   if (uvmcopy(p->pagetable, np->pagetable, p->sz) < 0) {
-    freeproc(np);
     release(&np->lock);
+
+    acquire(&proclist.lock);
+    deleteproc(np);
+    release(&proclist.lock);
+
+    freeproc(np);
+    bd_free(np);
     return -1;
   }
   np->sz = p->sz;
@@ -311,11 +331,18 @@ reparent(struct proc *p)
 {
   struct proc *pp;
 
-  for (pp = proc; pp < &proc[NPROC]; pp++) {
+  acquire(&proclist.lock);
+  int found = 0;
+  for (pp = proclist.head; pp != 0; pp = pp->next) {
     if (pp->parent == p) {
       pp->parent = initproc;
-      wakeup(initproc);
+      found = 1;
     }
+  }
+  release(&proclist.lock);
+
+  if (found) {
+    wakeup(initproc);
   }
 }
 
@@ -378,7 +405,8 @@ kwait(uint64 addr)
   for (;;) {
     // Scan through table looking for exited children.
     havekids = 0;
-    for (pp = proc; pp < &proc[NPROC]; pp++) {
+    acquire(&proclist.lock);
+    for (pp = proclist.head; pp != 0; pp = pp->next) {
       if (pp->parent == p) {
         // make sure the child isn't still in exit() or swtch().
         acquire(&pp->lock);
@@ -391,18 +419,25 @@ kwait(uint64 addr)
               copyout(p->pagetable, p->sz, addr, (char *)&pp->xstate,
                       sizeof(pp->xstate)) < 0) {
             release(&pp->lock);
+            release(&proclist.lock);
             release(&wait_lock);
             return -1;
           }
           pp->parent = 0;
-          freeproc(pp);
+
+          deleteproc(pp);
           release(&pp->lock);
+          release(&proclist.lock);
           release(&wait_lock);
+
+          freeproc(pp);
+          bd_free(pp);
           return pid;
         }
         release(&pp->lock);
       }
     }
+    release(&proclist.lock);
 
     // No point waiting if we don't have any children.
     if (!havekids || killed(p)) {
@@ -432,6 +467,8 @@ scheduler(void)
   struct cpu *c = mycpu();
 
   c->proc = 0;
+  int prev_pid = -1;
+
   for (;;) {
     // The most recent process to run may have had interrupts
     // turned off; enable them to avoid a deadlock if all
@@ -442,7 +479,12 @@ scheduler(void)
     intr_off();
 
     int found = 0;
-    for (p = proc; p < &proc[NPROC]; p++) {
+
+    acquire(&proclist.lock);
+    for (p = proclist.head; p != 0; p = p->next) {
+      if (p->pid <= prev_pid)
+        continue;
+
       acquire(&p->lock);
       if (p->state == RUNNABLE) {
         // Switch to chosen process.  It is the process's job
@@ -450,6 +492,9 @@ scheduler(void)
         // before jumping back to us.
         p->state = RUNNING;
         c->proc = p;
+
+        prev_pid = p->pid;
+        release(&proclist.lock);
         swtch(&c->context, &p->context);
 
         // Don't re-enable interrupts on release.
@@ -459,12 +504,17 @@ scheduler(void)
         // It should have changed its p->state before coming back.
         c->proc = 0;
         found = 1;
+        release(&p->lock);
+        break;
       }
       release(&p->lock);
     }
     if (found == 0) {
+      release(&proclist.lock);
       // nothing to run; stop running on this core until an interrupt.
-      asm volatile("wfi");
+      if (prev_pid == -1)
+        asm volatile("wfi");
+      prev_pid = -1;
     }
   }
 }
@@ -578,7 +628,8 @@ wakeup(void *chan)
 {
   struct proc *p;
 
-  for (p = proc; p < &proc[NPROC]; p++) {
+  acquire(&proclist.lock);
+  for (p = proclist.head; p != 0; p = p->next) {
     acquire(&p->lock);
     if (p->chan == chan) {
       // If the process is waiting for wakeups on this channel,
@@ -593,6 +644,7 @@ wakeup(void *chan)
     }
     release(&p->lock);
   }
+  release(&proclist.lock);
 }
 
 // Kill the process with the given pid.
@@ -603,7 +655,8 @@ kkill(int pid)
 {
   struct proc *p;
 
-  for (p = proc; p < &proc[NPROC]; p++) {
+  acquire(&proclist.lock);
+  for (p = proclist.head; p != 0; p = p->next) {
     acquire(&p->lock);
     if (p->pid == pid) {
       p->killed = 1;
@@ -612,10 +665,12 @@ kkill(int pid)
         p->state = RUNNABLE;
       }
       release(&p->lock);
+      release(&proclist.lock);
       return 0;
     }
     release(&p->lock);
   }
+  release(&proclist.lock);
   return -1;
 }
 
@@ -688,7 +743,7 @@ procdump(void)
   char *state;
 
   printk("\n");
-  for (p = proc; p < &proc[NPROC]; p++) {
+  for (p = proclist.head; p != 0; p = p->next) {
     if (p->state == UNUSED)
       continue;
     if (p->state >= 0 && p->state < NELEM(states) && states[p->state])
