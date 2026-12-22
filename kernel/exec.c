@@ -7,6 +7,8 @@
 #include "defs.h"
 #include "elf.h"
 
+#define MAXDEPTH 5
+
 static int is_first_proc = 1;
 
 static int loadseg(pde_t *, uint64, struct inode *, uint, uint);
@@ -38,14 +40,69 @@ kexec(char *path, char **argv)
   pagetable_t pagetable = 0, oldpagetable;
   struct proc *p = myproc();
 
-  begin_op();
+  char interps[MAXDEPTH][MAXPATH];
+  char *nargv_buf[2][MAXARG];
+  int n, j, k;
+  char hdr[MAXPATH + 2];
 
-  // Open the executable file.
-  if ((ip = namei(path)) == 0) {
+  for (int depth = 0;; depth++) {
+    begin_op();
+
+    // Open the executable file.
+    if ((ip = namei(path)) == 0) {
+      end_op();
+      return -1;
+    }
+    ilock(ip);
+
+    char *interp = interps[depth];
+    n = readi(ip, 0, (uint64)&hdr, 0, sizeof(hdr) - 1);
+
+    if (n < 2)
+      goto bad;
+
+    hdr[n] = '\0';
+    if (hdr[0] != '#' || hdr[1] != '!')
+      break;
+
+    if (depth == MAXDEPTH)
+      goto bad;
+
+    i = 2;
+    while (i < n && (hdr[i] == ' ' || hdr[i] == '\t'))
+      i++;
+
+    j = 0;
+    for (; i < n; i++) {
+      if (j >= MAXPATH - 1)
+        goto bad;
+
+      if (hdr[i] == ' ' || hdr[i] == '\t' || hdr[i] == '\n') {
+        break;
+      }
+      interp[j++] = hdr[i];
+    }
+    if (j == 0)
+      goto bad;
+    interp[j] = '\0';
+
+    k = 0;
+    char **nargv = nargv_buf[depth % 2];
+    nargv[k++] = interp;
+    nargv[k++] = path;
+    for (int a = 1; argv[a]; a++) {
+      if (k >= MAXARG - 1)
+        goto bad;
+      nargv[k++] = argv[a];
+    }
+    nargv[k] = 0;
+
+    iunlockput(ip);
     end_op();
-    return -1;
+
+    argv = nargv;
+    path = interp;
   }
-  ilock(ip);
 
   // Read the ELF header.
   if (readi(ip, 0, (uint64)&elf, 0, sizeof(elf)) != sizeof(elf))

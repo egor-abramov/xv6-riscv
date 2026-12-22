@@ -9,92 +9,67 @@
 #include "riscv.h"
 #include "defs.h"
 
-void freerange(void *pa_start, void *pa_end);
-
 extern char end[]; // first address after kernel.
                    // defined by kernel.ld.
 
-struct run {
-  struct run *next;
-};
-
-struct {
-  struct spinlock lock;
-  struct run *freelist;
-} kmem;
-
+static struct spinlock page_links_lock;
 static int page_links[(PHYSTOP - KERNBASE) / PGSIZE];
 
-int static page_links_idx(uint64 pa) { return (pa - KERNBASE) / PGSIZE; }
+static int
+page_links_idx(uint64 pa)
+{
+  return (pa - KERNBASE) / PGSIZE;
+}
 
 int
 page_links_get(uint64 pa)
 {
-  return page_links[page_links_idx(pa)];
+  acquire(&page_links_lock);
+  int count = page_links[page_links_idx(pa)];
+  release(&page_links_lock);
+  return count;
 }
 
 void
 page_links_inc(uint64 pa)
 {
-  acquire(&kmem.lock);
+  acquire(&page_links_lock);
   page_links[page_links_idx(pa)]++;
-  release(&kmem.lock);
+  release(&page_links_lock);
 }
 
 void
 page_links_dec(uint64 pa)
 {
-  acquire(&kmem.lock);
+  acquire(&page_links_lock);
   page_links[page_links_idx(pa)]--;
-  release(&kmem.lock);
+  release(&page_links_lock);
 }
 
 void
 kinit()
 {
-  initlock(&kmem.lock, "kmem");
-  freerange(end, (void *)PHYSTOP);
+  initlock(&page_links_lock, "page_links");
+  bd_init((void *)PGROUNDUP((uint64)end), (void *)PHYSTOP);
 }
 
-void
-freerange(void *pa_start, void *pa_end)
-{
-  char *p;
-  p = (char *)PGROUNDUP((uint64)pa_start);
-  for (; p + PGSIZE <= (char *)pa_end; p += PGSIZE) {
-    page_links[page_links_idx((uint64)p)] = 1;
-    kfree(p);
-  }
-}
-
-// Free the page of physical memory pointed at by pa,
-// which normally should have been returned by a
-// call to kalloc().  (The exception is when
-// initializing the allocator; see kinit above.)
+// Free a page allocated by kalloc() after its last reference is removed.
 void
 kfree(void *pa)
 {
-  struct run *r;
-
   if (((uint64)pa % PGSIZE) != 0 || (char *)pa < end || (uint64)pa >= PHYSTOP)
     panic("kfree");
 
-  int lcnt = 0;
-  acquire(&kmem.lock);
-  page_links[page_links_idx((uint64)pa)]--;
-  lcnt = page_links_get((uint64)pa);
-  release(&kmem.lock);
+  acquire(&page_links_lock);
+  int *count = &page_links[page_links_idx((uint64)pa)];
+  if (*count < 1)
+    panic("kfree refcount");
+  int lcnt = --*count;
+  release(&page_links_lock);
 
   if (lcnt == 0) {
-    // Fill with junk to catch dangling refs.
     memset(pa, 1, PGSIZE);
-
-    r = (struct run *)pa;
-
-    acquire(&kmem.lock);
-    r->next = kmem.freelist;
-    kmem.freelist = r;
-    release(&kmem.lock);
+    bd_free(pa);
   }
 }
 
@@ -104,17 +79,12 @@ kfree(void *pa)
 void *
 kalloc(void)
 {
-  struct run *r;
-
-  acquire(&kmem.lock);
-  r = kmem.freelist;
-  if (r) {
-    page_links[page_links_idx((uint64)r)]++;
-    kmem.freelist = r->next;
+  void *p = bd_malloc(PGSIZE);
+  if (p) {
+    acquire(&page_links_lock);
+    page_links[page_links_idx((uint64)p)] = 1;
+    release(&page_links_lock);
+    memset(p, 5, PGSIZE);
   }
-  release(&kmem.lock);
-
-  if (r)
-    memset((char *)r, 5, PGSIZE); // fill with junk
-  return (void *)r;
+  return p;
 }

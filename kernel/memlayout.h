@@ -61,3 +61,6 @@
 //   TRAPFRAME (p->trapframe, used by the trampoline)
 //   TRAMPOLINE (the same page as in the kernel)
 #define TRAPFRAME (TRAMPOLINE - PGSIZE)
+
+#define POWER_OFF_ADDR 0x100000
+#define POWER_OFF      0x5555
