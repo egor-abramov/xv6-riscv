@@ -105,8 +105,20 @@ struct proc {
   struct inode *cwd;           // Current directory
   char name[16];               // Process name (debugging)
 
+  struct proc *prev;
+  struct proc *next;
+
   int tq;
   int qi;
+};
+
+struct proclist {
+  struct spinlock lock;
+
+  struct proc *head;
+  struct proc *tail;
+
+  int cnt;
 };
 
 struct proc_llist {
