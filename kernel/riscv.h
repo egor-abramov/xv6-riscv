@@ -399,6 +399,9 @@ typedef uint64 *pagetable_t; // 512 PTEs
 #define PTE_U (1L << 4) // user can access
 
 #define PTE_B (1L << 8)
+#define PTE_S (1L << 9)
+
+#define IPC_CREAT (1L << 10)
 
 // shift a physical address to the right place for a PTE.
 #define PA2PTE(pa) ((((uint64)pa) >> 12) << 10)

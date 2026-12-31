@@ -188,6 +188,7 @@ kexec(char *path, char **argv)
 
   // Commit to the user image.
   oldpagetable = p->pagetable;
+  release_shmem(p);
   p->pagetable = pagetable;
   p->sz = sz;
   p->trapframe->epc = elf.entry; // initial program counter = ulib.c:start()

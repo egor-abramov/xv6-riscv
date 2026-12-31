@@ -29,6 +29,7 @@ main()
     fileinit();         // file table
     virtio_disk_init(); // emulated hard disk
     userinit();         // first user process
+    shminit();          // init shared memory
 
     __atomic_store_n(&started, 1, __ATOMIC_RELEASE);
   } else {

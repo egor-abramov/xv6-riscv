@@ -51,6 +51,8 @@
 // each surrounded by invalid guard pages.
 #define KSTACK(p) (TRAMPOLINE - ((p) + 1) * 2 * PGSIZE)
 
+#define SHARED (TRAPFRAME - SHMSEG * SHMMAX * PGSIZE)
+
 // User memory layout.
 // Address zero first:
 //   text
@@ -58,6 +60,7 @@
 //   fixed-size stack
 //   expandable heap
 //   ...
+//   SHARED MEMORY
 //   TRAPFRAME (p->trapframe, used by the trampoline)
 //   TRAMPOLINE (the same page as in the kernel)
 #define TRAPFRAME (TRAMPOLINE - PGSIZE)
