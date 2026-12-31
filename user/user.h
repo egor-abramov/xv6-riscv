@@ -26,6 +26,10 @@ int pause(int);
 int uptime(void);
 int sync(void);
 void halt(void);
+int shmget(int, uint, int);
+void *shmat(int, void *, int);
+void shmdt(void *);
+void shmctl(int);
 
 // ulib.c
 int stat(const char *, struct stat *);

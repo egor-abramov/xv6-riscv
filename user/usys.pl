@@ -44,3 +44,7 @@ entry("pause");
 entry("uptime");
 entry("sync");
 entry("halt");
+entry("shmget");
+entry("shmat");
+entry("shmdt");
+entry("shmctl");

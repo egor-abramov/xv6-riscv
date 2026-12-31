@@ -104,6 +104,10 @@ extern uint64 sys_mkdir(void);
 extern uint64 sys_close(void);
 extern uint64 sys_sync(void);
 extern uint64 sys_halt(void);
+extern uint64 sys_shmget(void);
+extern uint64 sys_shmat(void);
+extern uint64 sys_shmdt(void);
+extern uint64 sys_shmctl(void);
 
 // An array mapping syscall numbers from syscall.h
 // to the function that handles the system call.
@@ -132,6 +136,10 @@ static uint64 (*syscalls[])(void) = {
   [SYS_close]   = sys_close,
   [SYS_sync]    = sys_sync,
   [SYS_halt]    = sys_halt,
+  [SYS_shmget]  = sys_shmget,
+  [SYS_shmat]   = sys_shmat,
+  [SYS_shmdt]   = sys_shmdt,
+  [SYS_shmctl]  = sys_shmctl,
   // clang-format on
 };
 
