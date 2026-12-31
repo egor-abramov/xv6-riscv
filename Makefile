@@ -179,6 +179,7 @@ UPROGS=\
 	$U/_lazytests\
 	$U/_halt\
 	$U/_clear\
+	$U/_shmtests\
 
 fs.img: mkfs/mkfs README $(UPROGS)
 	mkfs/mkfs fs.img README $(UPROGS)
