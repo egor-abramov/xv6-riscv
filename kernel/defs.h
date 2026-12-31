@@ -205,3 +205,10 @@ int            lst_empty(struct list*);
 void           bd_init(void*,void*);
 void           bd_free(void*);
 void           *bd_malloc(uint64);
+
+// shmem.c
+int   shmget(int, uint64, int);
+void* shmat(int, void*, int);
+void  shmdt(void*);
+void  shmctl(int);
+void  shminit(void);

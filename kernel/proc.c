@@ -201,6 +201,7 @@ allocproc(void)
   p->qi = 0;
   lst_init(&p->qnode);
   p->tq = 0;
+  p->attachment_cnt = 0;
 
   void *sp = kalloc();
   if (sp == 0) {

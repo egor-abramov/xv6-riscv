@@ -80,6 +80,11 @@ struct trapframe {
 
 enum procstate { UNUSED, USED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
 
+struct shm_attachment {
+  int shmid;
+  uint64 va;
+};
+
 // Per-process state
 struct proc {
   struct list qnode;
@@ -110,6 +115,9 @@ struct proc {
 
   int tq;
   int qi;
+
+  int attachment_cnt;
+  struct shm_attachment attachments[SHMMAX];
 };
 
 struct proclist {
