@@ -14,3 +14,5 @@
 #define USERSTACK   1                 // user stack pages
 #define NPROCQ      3                 // number of processes queues
 #define BOOST       100
+#define SHMSEG      32                // number of shared segments
+#define SHMMAX      16                // maximum pages in shared segment
