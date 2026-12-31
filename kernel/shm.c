@@ -224,3 +224,45 @@ shmctl(int shmid)
   }
   release(&shm_table.lock);
 }
+
+int
+shm_inherit(struct proc *parent, struct proc *child)
+{
+  for (int i = 0; i < parent->attachment_cnt; i++) {
+    struct shm_attachment *at = &parent->attachments[i];
+    struct shme *shm = find_segment(at->shmid);
+    if (shm == 0)
+      goto fail;
+
+    for (int j = 0; j < shm->npages; j++) {
+      pte_t *pte = walk(parent->pagetable, at->va + j * PGSIZE, 0);
+      if (pte == 0 || (*pte & PTE_V) == 0) {
+        uvmunmap(child->pagetable, at->va, j, 0);
+        goto fail;
+      }
+
+      if (mappages(child->pagetable, at->va + j * PGSIZE, PGSIZE, shm->pgs[j],
+                   PTE_FLAGS(*pte) | PTE_S) == -1) {
+        uvmunmap(child->pagetable, at->va, j, 0);
+        goto fail;
+      }
+    }
+    acquire(&shm_table.lock);
+    shm->nprocs++;
+    release(&shm_table.lock);
+    child->attachments[child->attachment_cnt++] = *at;
+  }
+  return 0;
+
+fail:
+  for (int k = 0; k < child->attachment_cnt; k++) {
+    struct shm_attachment *atc = &child->attachments[k];
+    struct shme *shmc = find_segment(atc->shmid);
+    uvmunmap(child->pagetable, atc->va, shmc->npages, 0);
+    acquire(&shm_table.lock);
+    shmc->nprocs--;
+    release(&shm_table.lock);
+  }
+  child->attachment_cnt = 0;
+  return -1;
+}

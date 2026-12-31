@@ -17,6 +17,7 @@ int nextpid = 1;
 
 extern void forkret(void);
 static void freeproc(struct proc *p);
+void release_shmem(struct proc *p);
 
 extern char trampoline[]; // trampoline.S
 
@@ -366,7 +367,21 @@ kfork(void)
     bd_free(np);
     return -1;
   }
+
   np->sz = p->sz;
+
+  // inherit parent shared memory
+  if (shm_inherit(p, np) == -1) {
+    release(&np->lock);
+
+    acquire(&proclist.lock);
+    deleteproc(np);
+    release(&proclist.lock);
+
+    freeproc(np);
+    bd_free(np);
+    return -1;
+  }
 
   // copy saved user registers.
   *(np->trapframe) = *(p->trapframe);
@@ -459,6 +474,7 @@ kexit(int status)
 
   p->xstate = status;
   p->state = ZOMBIE;
+  release_shmem(p);
 
   release(&wait_lock);
 
@@ -866,4 +882,11 @@ void
 halt(void)
 {
   *(volatile uint32 *)(POWER_OFF_ADDR) = POWER_OFF;
+}
+
+void
+release_shmem(struct proc *p)
+{
+  while (p->attachment_cnt > 0)
+    shmdt((void *)p->attachments[0].va);
 }

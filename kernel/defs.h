@@ -109,6 +109,7 @@ int             either_copyin(void *dst, int user_src, uint64 src, uint64 len);
 void            procdump(void);
 void            halt(void);
 void            boost(void);
+void            release_shmem(struct proc *p);
 
 // swtch.S
 void            swtch(struct context*, struct context*);
@@ -211,4 +212,5 @@ int   shmget(int, uint64, int);
 void* shmat(int, void*, int);
 void  shmdt(void*);
 void  shmctl(int);
+int   shm_inherit(struct proc *parent, struct proc *child);
 void  shminit(void);
