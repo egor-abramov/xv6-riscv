@@ -2773,7 +2773,9 @@ lazy_sbrk(char *s)
 
   p = sbrk(PGSIZE);
   if (p < 0 || (uint64)p != TRAPFRAME - PGSIZE - SHMSEG * SHMMAX * PGSIZE) {
-    printf("sbrk(%d) returned %p, not expected TRAPFRAME-PGSIZE-SHMSEG*SHMMAX*PGSIZE\n", PGSIZE, p);
+    printf(
+      "sbrk(%d) returned %p, not expected TRAPFRAME-PGSIZE-SHMSEG*SHMMAX*PGSIZE\n",
+      PGSIZE, p);
     exit(1);
   }
 
